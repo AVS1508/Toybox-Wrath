@@ -23,10 +23,11 @@ namespace ToyBox.BagOfPatches {
         [HarmonyPatch(new Type[] { typeof(UnitCommand) })]
         public static class UnitCombatState_HasCooldownForCommand_Patch1 {
             public static void Postfix(ref bool __result, UnitCombatState __instance) {
-                if (Settings.toggleInstantCooldown && __instance.Unit.IsDirectlyControllable) {
+                if (Settings.toggleInstantCooldown && __instance.Unit.IsDirectlyControllable
+) {
                     __result = false;
                 }
-                if (CombatController.IsInTurnBasedCombat() && Settings.toggleUnlimitedActionsPerTurn) {
+                if (CombatController.IsInTurnBasedCombat() && Settings.toggleUnlimitedActionsPerTurn && __instance.Unit.IsDirectlyControllable) {
                     __result = false;
                 }
             }
@@ -36,10 +37,13 @@ namespace ToyBox.BagOfPatches {
         [HarmonyPatch(new Type[] { typeof(UnitCommand.CommandType) })]
         public static class UnitCombatState_HasCooldownForCommand_Patch2 {
             public static void Postfix(ref bool __result, UnitCombatState __instance) {
-                if (Settings.toggleInstantCooldown && __instance.Unit.IsDirectlyControllable) {
+                if (Settings.toggleInstantCooldown && __instance.Unit.IsDirectlyControllable
+) {
                     __result = false;
                 }
-                if (CombatController.IsInTurnBasedCombat() && Settings.toggleUnlimitedActionsPerTurn) {
+                if (CombatController.IsInTurnBasedCombat()
+                    && Settings.toggleUnlimitedActionsPerTurn
+                    && __instance.Unit.IsDirectlyControllable) {
                     __result = false;
                 }
             }
@@ -55,7 +59,7 @@ namespace ToyBox.BagOfPatches {
                     __instance.Cooldown.SwiftAction = 0f;
                     __instance.Cooldown.AttackOfOpportunity = 0f;
                 }
-                if (CombatController.IsInTurnBasedCombat() && Settings.toggleUnlimitedActionsPerTurn) {
+                if (CombatController.IsInTurnBasedCombat() && Settings.toggleUnlimitedActionsPerTurn && __instance.Unit.IsDirectlyControllable) {
                     __instance.Cooldown.Initiative = 0f;
                     __instance.Cooldown.StandardAction = 0f;
                     __instance.Cooldown.MoveAction = 0f;
@@ -68,11 +72,10 @@ namespace ToyBox.BagOfPatches {
 
         [HarmonyPatch(typeof(UnitEntityData), nameof(UnitEntityData.SpendAction))]
         public static class UnitEntityData_SpendAction_Patch {
-
             public static bool Prefix(UnitCommand.CommandType type, bool isFullRound, float timeSinceCommandStart, UnitEntityData __instance) {
                 if (!__instance.IsInCombat) return true;
                 if (!Settings.toggleUnlimitedActionsPerTurn) return true;
-                else if (CombatController.IsInTurnBasedCombat()) {
+                if (CombatController.IsInTurnBasedCombat() && __instance.IsDirectlyControllable) {
                     return false;
                 }
                 return true;
