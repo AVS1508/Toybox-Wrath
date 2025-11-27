@@ -603,6 +603,7 @@ namespace ToyBox {
                 () => Toggle("Disable Party Ability Damage".localize(), ref Settings.togglePartyAbilityDamageImmunity),
                 () => Toggle("Disable Attacks of Opportunity".localize(), ref Settings.toggleAttacksofOpportunity),
                 () => Toggle("Unlimited Actions During Turn".localize(), ref Settings.toggleUnlimitedActionsPerTurn),
+                () => Toggle("[DEBUG] Log Unlimited Actions".localize(), ref Settings.debugUnlimitedActions),
                 () => Toggle("Infinite Charges On Items".localize(), ref Settings.toggleInfiniteItems),
                 () => Toggle("Instant Cooldown".localize(), ref Settings.toggleInstantCooldown),
                 () => Toggle("Instant Global Crusade Spells Cooldown".localize(), ref Settings.toggleInstantCrusadeSpellsCooldown),

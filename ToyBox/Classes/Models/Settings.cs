@@ -198,6 +198,7 @@ namespace ToyBox {
         public bool toggleInstantCooldown = false;
         public bool toggleInstantCrusadeSpellsCooldown = false;
         public bool toggleUnlimitedActionsPerTurn = false;
+        public bool debugUnlimitedActions = false;
         public bool toggleEquipmentRestrictions = false;
         public bool toggleIgnoreMaxDexterity = false;
         public bool toggleIgnoreArmorChecksPenalty = false;
