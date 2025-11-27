@@ -13,203 +13,281 @@ using Kingmaker.UI;
 
 namespace ToyBox.BagOfPatches
 {
+    /// <summary>
+    /// Provides Harmony patches that modify action/cooldown/turn-based behavior.
+    ///
+    /// This helper class contains a set of small, focused patches that:
+    /// - Remove or reset cooldown checks
+    /// - Zero cooldowns each round
+    /// - Prevent action consumption for party members
+    /// - Fix UI-facing Has*Action checks
+    /// - Adjust Turn-Based Mode (TBM) ActionState so unlimited actions behave correctly
+    /// - Extend movement budgets
+    ///
+    /// Many patches check the runtime toggles in `Game.Settings`/`Settings` such as
+    /// `debugUnlimitedActions`, `toggleInstantCooldown`, or
+    /// `toggleUnlimitedActionsPerTurn`. These patches intentionally change only
+    /// evaluation paths (postfix/prefix) and do not modify underlying game data
+    /// structures beyond clearing action predictions or setting numeric cooldowns
+    /// to zero.
+    /// </summary>
     internal static class Actions
     {
-        private static Settings Settings => Main.Settings;
-        public static Player player => Game.Instance.Player;
+        private static bool debugUnlimitedActions => Game.Settings.debugUnlimitedActions;
+        private static bool toggleInstantCooldown => Game.Settings.toggleInstantCooldown;
+        private static bool toggleUnlimitedActionsPerTurn => Game.toggleUnlimitedActionsPerTurn;
+        const float MAX_MOVEMENT_RANGE = 120f;
 
         private static void Log(string msg)
         {
             if (Settings.debugUnlimitedActions)
-                Mod.Log($"[UnlimitedActions] {msg}");
+                Mod.Log($"[ActionsPatches] {msg}");
         }
 
-        // ================================================================
-        // 1. Remove cooldown checks
-        // ================================================================
+        /// <summary>
+        /// Postfix for <c>UnitCombatState.HasCooldownForCommand(UnitCommand)</c>.
+        /// When enabled, this patch forces the cooldown check to return false so
+        /// the command is considered available immediately.
+        /// - Respects the runtime toggles: `toggleInstantCooldown` and
+        ///   `toggleUnlimitedActionsPerTurn`.
+        /// - Only applies to directly controllable units or party/pet units in TBM.
+        /// </summary>
         [HarmonyPatch(typeof(UnitCombatState), nameof(UnitCombatState.HasCooldownForCommand))]
         [HarmonyPatch([typeof(UnitCommand)])]
-        public static class UnitCombatState_HasCooldownForCommand_Patch1 
+        public static class UnitCombatState_HasCooldownForCommand_PostfixPatch1 
         {
             public static void Postfix(ref bool __result, UnitCombatState __instance, UnitCommand command)
             {
-                if (Settings.toggleInstantCooldown && __instance.Unit.IsDirectlyControllable) {
+                var unit = __instance.Unit;
+                // If instant cooldown is enabled and the unit is directly controllable,
+                // override the result to false (no cooldown).
+                if (toggleInstantCooldown && unit.IsDirectlyControllable) {
                     __result = false;
-                    Log($"InstantCooldown(Command)| {__instance.Unit.CharacterName} | Cmd={command?.Type}");
+                    Log($"InstantCooldown_BypassCooldown(Command)| Unit={unit.CharacterName} | Cmd={command?.Type}");
                 }
-                if (CombatController.IsInTurnBasedCombat() && Settings.toggleUnlimitedActionsPerTurn && __instance.Unit.Descriptor.IsPartyOrPet()) {
+                // If in turn-based combat and unlimited actions per turn is enabled 
+                // for party/pet units, override the result to false (no cooldown).
+                if (CombatController.IsInTurnBasedCombat() && toggleUnlimitedActionsPerTurn && unit.Descriptor.IsPartyOrPet()) {
                     __result = false;
-                    Log($"CooldownBypass(Command) | {__instance.Unit.CharacterName} | Cmd={command?.Type}");
+                    Log($"UnlimitedActions_BypassCooldown(Command) | Unit={unit.CharacterName} | Cmd={command?.Type}");
                 }
             }
         }
 
+        /// <summary>
+        /// Postfix for <c>UnitCombatState.HasCooldownForCommand(UnitCommand.CommandType)</c>.
+        /// Similar to Patch1 but targets the overload that takes a command type.
+        /// Ensures cooldown checks can be bypassed for types when the corresponding
+        /// settings are enabled.
+        /// </summary>
         [HarmonyPatch(typeof(UnitCombatState), nameof(UnitCombatState.HasCooldownForCommand))]
         [HarmonyPatch([typeof(UnitCommand.CommandType)])]
-        public static class UnitCombatState_HasCooldownForCommand_Patch2
+        public static class UnitCombatState_HasCooldownForCommand_PostfixPatch2
         {
             public static void Postfix(ref bool __result, UnitCombatState __instance, UnitCommand.CommandType commandType)
             {
-                if (Settings.toggleInstantCooldown && __instance.Unit.IsDirectlyControllable) {
+                var unit = __instance.Unit;
+                // If instant cooldown is enabled and the unit is directly controllable,
+                // override the result to false (no cooldown).
+                if (toggleInstantCooldown && unit.IsDirectlyControllable) {
                     __result = false;
-                    Log($"InstantCooldown(Type)| {__instance.Unit.CharacterName }| CmdType={commandType}");
+                    Log($"InstantCooldown_BypassCooldown(Type)| Unit={unit.CharacterName} | CmdType={commandType}");
                 }
-                if (CombatController.IsInTurnBasedCombat() && Settings.toggleUnlimitedActionsPerTurn && __instance.Unit.Descriptor.IsPartyOrPet()) {
+                // If in turn-based combat and unlimited actions per turn is enabled 
+                // for party/pet units, override the result to false (no cooldown).
+                if (CombatController.IsInTurnBasedCombat() && toggleUnlimitedActionsPerTurn && unit.Descriptor.IsPartyOrPet()) {
                     __result = false;
-                    Log($"CooldownBypass(Type) | {__instance.Unit.CharacterName} | CmdType={commandType}");
+                    Log($"UnlimitedActions_BypassCooldown(Type) | Unit={unit.CharacterName} | CmdType={commandType}");
                 }
             }
         }
 
-        // ================================================================
-        // 2. Zero cooldowns each round
-        // ================================================================
+        /// <summary>
+        /// Postfix for <c>UnitCombatState.OnNewRound()</c>.
+        /// When unlimited actions are enabled this resets the unit's cooldown
+        /// counters at the start of each new round so the party can act freely.
+        /// Only applies to party members and pets.
+        /// </summary>
         [HarmonyPatch(typeof(UnitCombatState), nameof(UnitCombatState.OnNewRound))]
-        public static class UnitCombatState_OnNewRound_Patch 
+        public static class UnitCombatState_OnNewRound_PostfixPatch 
         {
             public static void Postfix(UnitCombatState __instance)
             {
-                if (!Settings.toggleUnlimitedActionsPerTurn) return;
-                if (!__instance.Unit.Descriptor.IsPartyOrPet()) return;
-
-                var cd = __instance.Cooldown;
-                cd.Initiative = 0;
-                cd.StandardAction = 0;
-                cd.MoveAction = 0;
-                cd.SwiftAction = 0;
-                cd.AttackOfOpportunity = 0;
-                Log($"ResetCooldowns          | {__instance.Unit.CharacterName}");
+                var unit = __instance.Unit;
+                var cooldown = __instance.Cooldown;
+                // If unlimited actions per turn is enabled for party/pets, reset all cooldowns to 0.
+                if (toggleUnlimitedActionsPerTurn && unit.Descriptor.IsPartyOrPet()) {
+                    cooldown.Initiative = 0;
+                    cooldown.StandardAction = 0;
+                    cooldown.MoveAction = 0;
+                    cooldown.SwiftAction = 0;
+                    cooldown.AttackOfOpportunity = 0;
+                    Log($"UnlimitedActions_ResetCooldown | {unit.CharacterName}");
+                }
             }
         }
 
-
-        // ================================================================
-        // 3. Intercept and block SpendAction
-        // ================================================================
+        /// <summary>
+        /// Prefix for <c>UnitEntityData.SpendAction</c> that prevents action
+        /// consumption when unlimited actions per turn is enabled for party/pets.
+        /// Returning <c>false</c> blocks the original method and therefore
+        /// prevents action points from being decremented.
+        /// </summary>
         [HarmonyPatch(typeof(UnitEntityData), nameof(UnitEntityData.SpendAction))]
-        public static class Patch_SpendAction
+        public static class UnitEntityData_SpendAction_PrefixPatch
         {
             public static bool Prefix(UnitEntityData __instance, UnitCommand.CommandType type)
             {
-                if (!Settings.toggleUnlimitedActionsPerTurn) return true;
-                if (!__instance.Descriptor.IsPartyOrPet()) return true;
-
-                Log($"PreventSpendAction      | {__instance.CharacterName} | Type={type}");
-                return false; // block spending
+                // If unlimited actions are enabled for party/pets, block action spending.
+                if (toggleUnlimitedActionsPerTurn && __instance.Descriptor.IsPartyOrPet()) {
+                    Log($"UnlimitedActions_PreventSpendAction | Unit={__instance.CharacterName} | CmdType={type}");
+                    return false;
+                }
+                return true;
             }
         }
 
-
-        // ================================================================
-        // 4. Fix UI (HasAction checks)
-        // ================================================================
+        /// <summary>
+        /// Postfix for <c>UnitEntityData.HasMoveAction</c> to make the UI show a
+        /// move action available when unlimited actions are enabled for party/pets.
+        /// </summary>
         [HarmonyPatch(typeof(UnitEntityData), nameof(UnitEntityData.HasMoveAction))]
-        public static class Patch_HasMoveAction
+        public static class UnitEntityData_HasMoveAction_PostfixPatch
         {
             public static void Postfix(UnitEntityData __instance, ref bool __result)
             {
-                if (Settings.toggleUnlimitedActionsPerTurn && __instance.Descriptor.IsPartyOrPet())
+                // If unlimited actions are enabled for party/pets, ensure the move action shows as available.
+                if (toggleUnlimitedActionsPerTurn && __instance.Descriptor.IsPartyOrPet())
                 {
-                    Log($"UI MoveAction TRUE      | {__instance.CharacterName}");
+                    Log($"UnlimitedActions_UIMoveAction | Unit={__instance.CharacterName}");
                     __result = true;
                 }
             }
         }
 
+        /// <summary>
+        /// Postfix for <c>UnitEntityData.HasStandardAction</c> to keep standard
+        /// action UI enabled under unlimited actions for party/pets.
+        /// </summary>
         [HarmonyPatch(typeof(UnitEntityData), nameof(UnitEntityData.HasStandardAction))]
-        public static class Patch_HasStandardAction
+        public static class UnitEntityData_HasStandardAction_PostfixPatch
         {
             public static void Postfix(UnitEntityData __instance, ref bool __result)
             {
-                if (Settings.toggleUnlimitedActionsPerTurn && __instance.Descriptor.IsPartyOrPet())
+                // If unlimited actions are enabled for party/pets, ensure the standard action shows as available.
+                if (toggleUnlimitedActionsPerTurn && __instance.Descriptor.IsPartyOrPet())
                 {
-                    Log($"UI Standard TRUE        | {__instance.CharacterName}");
+                    Log($"UnlimitedActions_UIStandardAction | Unit={__instance.CharacterName}");
                     __result = true;
                 }
             }
         }
 
+        /// <summary>
+        /// Postfix for <c>UnitEntityData.HasSwiftAction</c> to show swift actions
+        /// available in the UI when unlimited actions are enabled.
+        /// </summary>
         [HarmonyPatch(typeof(UnitEntityData), nameof(UnitEntityData.HasSwiftAction))]
-        public static class Patch_HasSwiftAction
+        public static class UnitEntityData_HasSwiftAction_PostfixPatch
         {
             public static void Postfix(UnitEntityData __instance, ref bool __result)
             {
-                if (Settings.toggleUnlimitedActionsPerTurn && __instance.Descriptor.IsPartyOrPet())
+                // If unlimited actions are enabled for party/pets, ensure the swift action shows as available.
+                if (toggleUnlimitedActionsPerTurn && __instance.Descriptor.IsPartyOrPet())
                 {
-                    Log($"UI SwiftAction TRUE     | {__instance.CharacterName}");
+                    Log($"UnlimitedActions_UISwiftAction | Unit={__instance.CharacterName}");
                     __result = true;
                 }
             }
         }
 
-        // ============================================
-        // 5. Fix TBM ActionState (WotR 2.2+ version)
-        // ============================================
+        /// <summary>
+        /// Postfix on the TBM ActionState getter to clear any predicted action
+        /// consumption so the Turn-Based Mode considers the unit to still have
+        /// available actions. This prevents TBM from marking a party member as
+        /// out-of-actions when unlimited actions are enabled.
+        /// </summary>
         [HarmonyPatch(typeof(UnitCombatState.TBMState), nameof(UnitCombatState.TBMState.ActionState), MethodType.Getter)]
-        public static class Patch_TBMState_ActionState
+        public static class UnitCombatState_TBMState_ActionStateGetter_PostfixPatch
         {
             public static void Postfix(UnitCombatState.TBMState __instance, ref ActionsState __result)
             {
-                if (!Settings.toggleUnlimitedActionsPerTurn) return;
-                if (__result == null) return;
+                // If unlimited actions are enabled for party/pets, clear action predictions.
+                if ( __result != null && toggleUnlimitedActionsPerTurn) {
+                    // Get the owning unit from TBMState.m_Unit (private field)
+                    var unitField = AccessTools.Field(typeof(UnitCombatState.TBMState), "m_Unit");
+                    var unit = unitField?.GetValue(__instance) as UnitEntityData;
+                    if (unit == null || !unit.Descriptor.IsPartyOrPet()) return;
 
-                // Get the owning unit from TBMState.m_Unit (private field)
-                var unitField = AccessTools.Field(typeof(UnitCombatState.TBMState), "m_Unit");
-                var unit = unitField?.GetValue(__instance) as UnitEntityData;
-                if (unit == null || !unit.Descriptor.IsPartyOrPet()) return;
+                    // Nuke all predictions & Overused flag so TBM believes we still have actions
+                    __result.Clear();
+                    __result.Overused = false;
 
-                // Nuke all predictions & Overused flag so TBM believes we still have actions
-                __result.Clear();
-                __result.Overused = false;
-
-                Log($"TBM ActionState CLEAR      | {unit.CharacterName}");
+                    Log($"UnlimitedActions_ClearActionState | Unit={unit.CharacterName}");
+                }
             }
         }
 
-        // ================================================================
-        // 6. Unlimited Movement Budget (Recommended Hybrid)
-        // ================================================================
+        /// <summary>
+        /// Postfix for <c>TurnController.GetRemainingActionMovementRangeFeet</c>
+        /// which increases the reported remaining movement to a very large
+        /// value for party/pet units when unlimited actions are enabled.
+        /// This affects movement UI and pathing ranges.
+        /// </summary>
         [HarmonyPatch(typeof(TurnController), nameof(TurnController.GetRemainingActionMovementRangeFeet))]
-        public static class Patch_GetRemainingMovement
+        public static class TurnController_GetRemainingActionMovementRangeFeet_PostfixPatch
         {
             public static void Postfix(UnitEntityData unit, UnitCommand.CommandType commandtype, ref Feet __result)
             {
-                if (!Settings.toggleUnlimitedActionsPerTurn) return;
-                if (!unit.Descriptor.IsPartyOrPet()) return;
-
-                __result = new Feet(9999f);
-
-                Mod.Log($"[UnlimitedActions] RemainingMovement = 9999 | {unit.CharacterName} | Cmd={commandtype}");
+                // If unlimited actions are enabled for party/pets, set remaining movement to a large value.
+                if (toggleUnlimitedActionsPerTurn && unit.Descriptor.IsPartyOrPet()) {
+                    Mod.Log($"UnlimitedActions_SetInfiniteRemainingMovement | Unit={unit.CharacterName} | Cmd={commandtype}");
+                    __result = new Feet(MAX_MOVEMENT_RANGE);
+                }
             }
         }
 
+        /// <summary>
+        /// Postfix for <c>TurnController.GetMaxMovementRangeFeet</c> that returns
+        /// an effectively unlimited maximum movement range when toggled on.
+        /// </summary>
         [HarmonyPatch(typeof(TurnController), nameof(TurnController.GetMaxMovementRangeFeet))]
-        public static class Patch_MaxMovement
+        public static class TurnController_GetMaxMovementRangeFeet_PostfixPatch
         {
+            // If unlimited actions are enabled for party/pets, set max movement to a large value.
             public static void Postfix(UnitEntityData unit, ref Feet __result)
             {
-                if (!Settings.toggleUnlimitedActionsPerTurn) return;
-                if (!unit.Descriptor.IsPartyOrPet()) return;
-
-                __result = new Feet(9999f);
+                if (toggleUnlimitedActionsPerTurn && unit.Descriptor.IsPartyOrPet()) {
+                    Mod.Log($"UnlimitedActions_SetInfiniteMaxMovement | Unit={unit.CharacterName}");
+                    __result = new Feet(MAX_MOVEMENT_RANGE);
+                }
             }
         }
 
+        /// <summary>
+        /// Postfix for <c>TurnController.HasMovement</c> to indicate movement is
+        /// available when unlimited actions are enabled for party/pet units.
+        /// </summary>
         [HarmonyPatch(typeof(TurnController), nameof(TurnController.HasMovement))]
-        public static class Patch_HasMovement
+        public static class TurnController_HasMovement_PostfixPatch
         {
             public static void Postfix(UnitEntityData unit, ref bool __result)
             {
-                if (Settings.toggleUnlimitedActionsPerTurn &&
-                    unit.Descriptor.IsPartyOrPet())
-                {
+                // If unlimited actions are enabled for party/pets, ensure movement shows as available.
+                if (toggleUnlimitedActionsPerTurn && unit.Descriptor.IsPartyOrPet()) {
+                    Mod.Log($"UnlimitedActions_SetMovementPossible | Unit={unit.CharacterName}");
                     __result = true;
                 }
             }
         }
 
+        /// <summary>
+        /// Prefix for <c>ActionsState.Use</c> which ensures TBM does not mark an
+        /// action as consumed when unlimited actions are enabled. This leaves the
+        /// action state available for further use.
+        /// </summary>
         [HarmonyPatch(typeof(ActionsState), nameof(ActionsState.Use))]
-        public static class Patch_ActionState_Use
+        public static class ActionsState_Use_PrefixPatch
         {
             public static bool Prefix(ActionsState __instance,
                 UnitCommand.CommandType type,
@@ -218,7 +296,7 @@ namespace ToyBox.BagOfPatches
                 IUIDataProvider ability,
                 float? predictionDistance)
             {
-                if (!Settings.toggleUnlimitedActionsPerTurn) return true;
+                if (!toggleUnlimitedActionsPerTurn) return true;
 
                 // Never mark an action as consumed
                 __instance.Overused = false;
@@ -228,17 +306,64 @@ namespace ToyBox.BagOfPatches
             }
         }
 
+        /// <summary>
+        /// Postfix for <c>ActionsState.UpdateOutOfRange</c> that forces the
+        /// internal out-of-range flag to false so the action is treated as in range
+        /// when unlimited actions are enabled.
+        /// </summary>
         [HarmonyPatch(typeof(ActionsState), nameof(ActionsState.UpdateOutOfRange))]
-        public static class Patch_ActionState_OutOfRange
+        public static class ActionState_UpdateOutOfRange_PostfixPatch
         {
             public static void Postfix(ActionsState __instance)
             {
-                if (!Settings.toggleUnlimitedActionsPerTurn) return;
+                if (!toggleUnlimitedActionsPerTurn) return;
 
                 var field = AccessTools.Field(typeof(ActionsState), "m_IsOutOfRange");
                 field?.SetValue(__instance, false);
             }
         }
 
+        /// <summary>
+        /// Postfix for <c>UnitMovementData.Update</c> that resets movement usage
+        /// and remaining range to allow effectively unlimited movement when the
+        /// corresponding setting is enabled.
+        /// </summary>
+        [HarmonyPatch(typeof(UnitMovementData), nameof(UnitMovementData.Update))]
+        public static class UnitMovementData_Update_PostfixPatch
+        {
+            public static void Postfix(UnitMovementData __instance)
+            {
+                if (!toggleUnlimitedActionsPerTurn)
+                    return;
+
+                // Infinite movement
+                __instance.m_IsMovementBlocked = false;
+                __instance.m_UsedRange = 0f;
+                __instance.m_RemainingRange = MAX_MOVEMENT_RANGE;
+
+                // Ensure grid is never exhausted
+                if (__instance.m_ReachablePoints != null)
+                {
+                    foreach (var key in __instance.m_ReachablePoints.Keys.ToList())
+                        __instance.m_ReachablePoints[key] = true;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Postfix for <c>UnitMovementData.GetAvailableRange</c> that returns
+        /// an effectively unlimited movement range when the corresponding setting
+        /// is enabled.
+        /// </summary>
+        [HarmonyPatch(typeof(UnitMovementData), nameof(UnitMovementData.GetAvailableRange))]
+        public static class UnitMovementData_GetAvailableRange_PostfixPatch
+        {
+            public static void Postfix(UnitMovementData __instance, ref float __result)
+            {
+                if (toggleUnlimitedActionsPerTurn) {
+                    __result = MAX_MOVEMENT_RANGE;
+                }
+            }
+        }
     }
 }
