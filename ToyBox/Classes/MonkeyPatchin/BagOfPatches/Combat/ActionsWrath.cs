@@ -145,33 +145,100 @@ namespace ToyBox.BagOfPatches
         // ============================================
         // 5. Fix TBM ActionState (WotR 2.2+ version)
         // ============================================
-
-
-        // =============================================
-        // FIX: TBM ActionState patch (safe version)
-        // =============================================
         [HarmonyPatch(typeof(UnitCombatState.TBMState), nameof(UnitCombatState.TBMState.ActionState), MethodType.Getter)]
         public static class Patch_TBMState_ActionState
         {
             public static void Postfix(UnitCombatState.TBMState __instance, ref ActionsState __result)
             {
-                if (!Main.Settings.toggleUnlimitedActionsPerTurn)
-                    return;
+                if (!Settings.toggleUnlimitedActionsPerTurn) return;
+                if (__result == null) return;
+
+                // Get the owning unit from TBMState.m_Unit (private field)
+                var unitField = AccessTools.Field(typeof(UnitCombatState.TBMState), "m_Unit");
+                var unit = unitField?.GetValue(__instance) as UnitEntityData;
+                if (unit == null || !unit.Descriptor.IsPartyOrPet()) return;
+
+                // Nuke all predictions & Overused flag so TBM believes we still have actions
+                __result.Clear();
+                __result.Overused = false;
+
+                Log($"TBM ActionState CLEAR      | {unit.CharacterName}");
             }
         }
 
-
-        // =============================================
-        // FIX: Patch CombatAction.CanUse getter
-        // =============================================
-        [HarmonyPatch(typeof(CombatAction), nameof(CombatAction.CanUse), MethodType.Getter)]
-        public static class Patch_CombatAction_CanUse
+        // ================================================================
+        // 6. Unlimited Movement Budget (Recommended Hybrid)
+        // ================================================================
+        [HarmonyPatch(typeof(TurnController), nameof(TurnController.GetRemainingActionMovementRangeFeet))]
+        public static class Patch_GetRemainingMovement
         {
-            public static void Postfix(ref bool __result)
+            public static void Postfix(UnitEntityData unit, UnitCommand.CommandType commandtype, ref Feet __result)
             {
-                if (Main.Settings.toggleUnlimitedActionsPerTurn)
-                    __result = true;
+                if (!Settings.toggleUnlimitedActionsPerTurn) return;
+                if (!unit.Descriptor.IsPartyOrPet()) return;
+
+                __result = new Feet(9999f);
+
+                Mod.Log($"[UnlimitedActions] RemainingMovement = 9999 | {unit.CharacterName} | Cmd={commandtype}");
             }
         }
+
+        [HarmonyPatch(typeof(TurnController), nameof(TurnController.GetMaxMovementRangeFeet))]
+        public static class Patch_MaxMovement
+        {
+            public static void Postfix(UnitEntityData unit, ref Feet __result)
+            {
+                if (!Settings.toggleUnlimitedActionsPerTurn) return;
+                if (!unit.Descriptor.IsPartyOrPet()) return;
+
+                __result = new Feet(9999f);
+            }
+        }
+
+        [HarmonyPatch(typeof(TurnController), nameof(TurnController.HasMovement))]
+        public static class Patch_HasMovement
+        {
+            public static void Postfix(UnitEntityData unit, ref bool __result)
+            {
+                if (Settings.toggleUnlimitedActionsPerTurn &&
+                    unit.Descriptor.IsPartyOrPet())
+                {
+                    __result = true;
+                }
+            }
+        }
+
+        [HarmonyPatch(typeof(ActionsState), nameof(ActionsState.Use))]
+        public static class Patch_ActionState_Use
+        {
+            public static bool Prefix(ActionsState __instance,
+                UnitCommand.CommandType type,
+                CombatAction.UsageType usageType,
+                CombatAction.ActivityType activityType,
+                IUIDataProvider ability,
+                float? predictionDistance)
+            {
+                if (!Settings.toggleUnlimitedActionsPerTurn) return true;
+
+                // Never mark an action as consumed
+                __instance.Overused = false;
+
+                // Let TBM run but force the action to always be allowed
+                return true;
+            }
+        }
+
+        [HarmonyPatch(typeof(ActionsState), nameof(ActionsState.UpdateOutOfRange))]
+        public static class Patch_ActionState_OutOfRange
+        {
+            public static void Postfix(ActionsState __instance)
+            {
+                if (!Settings.toggleUnlimitedActionsPerTurn) return;
+
+                var field = AccessTools.Field(typeof(ActionsState), "m_IsOutOfRange");
+                field?.SetValue(__instance, false);
+            }
+        }
+
     }
 }
