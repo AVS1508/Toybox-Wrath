@@ -10,6 +10,7 @@ using Kingmaker.TurnBasedMode.Controllers;
 using TurnBased.Controllers;
 using Kingmaker.Utility;
 using Kingmaker.UI;
+using static TurnBased.Controllers.TurnController;
 
 namespace ToyBox.BagOfPatches
 {
@@ -33,15 +34,15 @@ namespace ToyBox.BagOfPatches
     /// </summary>
     internal static class Actions
     {
-        private static bool debugUnlimitedActions => Game.Settings.debugUnlimitedActions;
-        private static bool toggleInstantCooldown => Game.Settings.toggleInstantCooldown;
-        private static bool toggleUnlimitedActionsPerTurn => Game.toggleUnlimitedActionsPerTurn;
-        const float MAX_MOVEMENT_RANGE = 120f;
+        private static bool debugUnlimitedActions => Main.Settings.debugUnlimitedActions;
+        private static bool toggleInstantCooldown => Main.Settings.toggleInstantCooldown;
+        private static bool toggleUnlimitedActionsPerTurn => Main.Settings.toggleUnlimitedActionsPerTurn;
+        const float MAX_MOVEMENT_RANGE = 9999f;
 
         private static void Log(string msg)
         {
-            if (Settings.debugUnlimitedActions)
-                Mod.Log($"[ActionsPatches] {msg}");
+            if (debugUnlimitedActions)
+                Mod.Log($"[ActionsWrath] {msg}");
         }
 
         /// <summary>
@@ -119,7 +120,7 @@ namespace ToyBox.BagOfPatches
                 if (toggleUnlimitedActionsPerTurn && unit.Descriptor.IsPartyOrPet()) {
                     cooldown.Initiative = 0;
                     cooldown.StandardAction = 0;
-                    cooldown.MoveAction = 0;
+                    // cooldown.MoveAction = 0;
                     cooldown.SwiftAction = 0;
                     cooldown.AttackOfOpportunity = 0;
                     Log($"UnlimitedActions_ResetCooldown | {unit.CharacterName}");
@@ -138,6 +139,9 @@ namespace ToyBox.BagOfPatches
         {
             public static bool Prefix(UnitEntityData __instance, UnitCommand.CommandType type)
             {
+                if (type == UnitCommand.CommandType.Move) {
+                    return true; // Always allow move actions to be spent normally.
+                }
                 // If unlimited actions are enabled for party/pets, block action spending.
                 if (toggleUnlimitedActionsPerTurn && __instance.Descriptor.IsPartyOrPet()) {
                     Log($"UnlimitedActions_PreventSpendAction | Unit={__instance.CharacterName} | CmdType={type}");
@@ -151,19 +155,19 @@ namespace ToyBox.BagOfPatches
         /// Postfix for <c>UnitEntityData.HasMoveAction</c> to make the UI show a
         /// move action available when unlimited actions are enabled for party/pets.
         /// </summary>
-        [HarmonyPatch(typeof(UnitEntityData), nameof(UnitEntityData.HasMoveAction))]
-        public static class UnitEntityData_HasMoveAction_PostfixPatch
-        {
-            public static void Postfix(UnitEntityData __instance, ref bool __result)
-            {
-                // If unlimited actions are enabled for party/pets, ensure the move action shows as available.
-                if (toggleUnlimitedActionsPerTurn && __instance.Descriptor.IsPartyOrPet())
-                {
-                    Log($"UnlimitedActions_UIMoveAction | Unit={__instance.CharacterName}");
-                    __result = true;
-                }
-            }
-        }
+        // [HarmonyPatch(typeof(UnitEntityData), nameof(UnitEntityData.HasMoveAction))]
+        // public static class UnitEntityData_HasMoveAction_PostfixPatch
+        // {
+        //     public static void Postfix(UnitEntityData __instance, ref bool __result)
+        //     {
+        //         // If unlimited actions are enabled for party/pets, ensure the move action shows as available.
+        //         if (toggleUnlimitedActionsPerTurn && __instance.Descriptor.IsPartyOrPet())
+        //         {
+        //             // Log($"UnlimitedActions_UIMoveAction | Unit={__instance.CharacterName}");
+        //             __result = true;
+        //         }
+        //     }
+        // }
 
         /// <summary>
         /// Postfix for <c>UnitEntityData.HasStandardAction</c> to keep standard
@@ -177,7 +181,7 @@ namespace ToyBox.BagOfPatches
                 // If unlimited actions are enabled for party/pets, ensure the standard action shows as available.
                 if (toggleUnlimitedActionsPerTurn && __instance.Descriptor.IsPartyOrPet())
                 {
-                    Log($"UnlimitedActions_UIStandardAction | Unit={__instance.CharacterName}");
+                    // Log($"UnlimitedActions_UIStandardAction | Unit={__instance.CharacterName}");
                     __result = true;
                 }
             }
@@ -195,7 +199,7 @@ namespace ToyBox.BagOfPatches
                 // If unlimited actions are enabled for party/pets, ensure the swift action shows as available.
                 if (toggleUnlimitedActionsPerTurn && __instance.Descriptor.IsPartyOrPet())
                 {
-                    Log($"UnlimitedActions_UISwiftAction | Unit={__instance.CharacterName}");
+                    // Log($"UnlimitedActions_UISwiftAction | Unit={__instance.CharacterName}");
                     __result = true;
                 }
             }
@@ -220,148 +224,19 @@ namespace ToyBox.BagOfPatches
                     if (unit == null || !unit.Descriptor.IsPartyOrPet()) return;
 
                     // Nuke all predictions & Overused flag so TBM believes we still have actions
-                    __result.Clear();
+                    // Verbose from `ActionsState.Clear()`
                     __result.Overused = false;
-
-                    Log($"UnlimitedActions_ClearActionState | Unit={unit.CharacterName}");
-                }
-            }
-        }
-
-        /// <summary>
-        /// Postfix for <c>TurnController.GetRemainingActionMovementRangeFeet</c>
-        /// which increases the reported remaining movement to a very large
-        /// value for party/pet units when unlimited actions are enabled.
-        /// This affects movement UI and pathing ranges.
-        /// </summary>
-        [HarmonyPatch(typeof(TurnController), nameof(TurnController.GetRemainingActionMovementRangeFeet))]
-        public static class TurnController_GetRemainingActionMovementRangeFeet_PostfixPatch
-        {
-            public static void Postfix(UnitEntityData unit, UnitCommand.CommandType commandtype, ref Feet __result)
-            {
-                // If unlimited actions are enabled for party/pets, set remaining movement to a large value.
-                if (toggleUnlimitedActionsPerTurn && unit.Descriptor.IsPartyOrPet()) {
-                    Mod.Log($"UnlimitedActions_SetInfiniteRemainingMovement | Unit={unit.CharacterName} | Cmd={commandtype}");
-                    __result = new Feet(MAX_MOVEMENT_RANGE);
-                }
-            }
-        }
-
-        /// <summary>
-        /// Postfix for <c>TurnController.GetMaxMovementRangeFeet</c> that returns
-        /// an effectively unlimited maximum movement range when toggled on.
-        /// </summary>
-        [HarmonyPatch(typeof(TurnController), nameof(TurnController.GetMaxMovementRangeFeet))]
-        public static class TurnController_GetMaxMovementRangeFeet_PostfixPatch
-        {
-            // If unlimited actions are enabled for party/pets, set max movement to a large value.
-            public static void Postfix(UnitEntityData unit, ref Feet __result)
-            {
-                if (toggleUnlimitedActionsPerTurn && unit.Descriptor.IsPartyOrPet()) {
-                    Mod.Log($"UnlimitedActions_SetInfiniteMaxMovement | Unit={unit.CharacterName}");
-                    __result = new Feet(MAX_MOVEMENT_RANGE);
-                }
-            }
-        }
-
-        /// <summary>
-        /// Postfix for <c>TurnController.HasMovement</c> to indicate movement is
-        /// available when unlimited actions are enabled for party/pet units.
-        /// </summary>
-        [HarmonyPatch(typeof(TurnController), nameof(TurnController.HasMovement))]
-        public static class TurnController_HasMovement_PostfixPatch
-        {
-            public static void Postfix(UnitEntityData unit, ref bool __result)
-            {
-                // If unlimited actions are enabled for party/pets, ensure movement shows as available.
-                if (toggleUnlimitedActionsPerTurn && unit.Descriptor.IsPartyOrPet()) {
-                    Mod.Log($"UnlimitedActions_SetMovementPossible | Unit={unit.CharacterName}");
-                    __result = true;
-                }
-            }
-        }
-
-        /// <summary>
-        /// Prefix for <c>ActionsState.Use</c> which ensures TBM does not mark an
-        /// action as consumed when unlimited actions are enabled. This leaves the
-        /// action state available for further use.
-        /// </summary>
-        [HarmonyPatch(typeof(ActionsState), nameof(ActionsState.Use))]
-        public static class ActionsState_Use_PrefixPatch
-        {
-            public static bool Prefix(ActionsState __instance,
-                UnitCommand.CommandType type,
-                CombatAction.UsageType usageType,
-                CombatAction.ActivityType activityType,
-                IUIDataProvider ability,
-                float? predictionDistance)
-            {
-                if (!toggleUnlimitedActionsPerTurn) return true;
-
-                // Never mark an action as consumed
-                __instance.Overused = false;
-
-                // Let TBM run but force the action to always be allowed
-                return true;
-            }
-        }
-
-        /// <summary>
-        /// Postfix for <c>ActionsState.UpdateOutOfRange</c> that forces the
-        /// internal out-of-range flag to false so the action is treated as in range
-        /// when unlimited actions are enabled.
-        /// </summary>
-        [HarmonyPatch(typeof(ActionsState), nameof(ActionsState.UpdateOutOfRange))]
-        public static class ActionState_UpdateOutOfRange_PostfixPatch
-        {
-            public static void Postfix(ActionsState __instance)
-            {
-                if (!toggleUnlimitedActionsPerTurn) return;
-
-                var field = AccessTools.Field(typeof(ActionsState), "m_IsOutOfRange");
-                field?.SetValue(__instance, false);
-            }
-        }
-
-        /// <summary>
-        /// Postfix for <c>UnitMovementData.Update</c> that resets movement usage
-        /// and remaining range to allow effectively unlimited movement when the
-        /// corresponding setting is enabled.
-        /// </summary>
-        [HarmonyPatch(typeof(UnitMovementData), nameof(UnitMovementData.Update))]
-        public static class UnitMovementData_Update_PostfixPatch
-        {
-            public static void Postfix(UnitMovementData __instance)
-            {
-                if (!toggleUnlimitedActionsPerTurn)
-                    return;
-
-                // Infinite movement
-                __instance.m_IsMovementBlocked = false;
-                __instance.m_UsedRange = 0f;
-                __instance.m_RemainingRange = MAX_MOVEMENT_RANGE;
-
-                // Ensure grid is never exhausted
-                if (__instance.m_ReachablePoints != null)
-                {
-                    foreach (var key in __instance.m_ReachablePoints.Keys.ToList())
-                        __instance.m_ReachablePoints[key] = true;
-                }
-            }
-        }
-
-        /// <summary>
-        /// Postfix for <c>UnitMovementData.GetAvailableRange</c> that returns
-        /// an effectively unlimited movement range when the corresponding setting
-        /// is enabled.
-        /// </summary>
-        [HarmonyPatch(typeof(UnitMovementData), nameof(UnitMovementData.GetAvailableRange))]
-        public static class UnitMovementData_GetAvailableRange_PostfixPatch
-        {
-            public static void Postfix(UnitMovementData __instance, ref float __result)
-            {
-                if (toggleUnlimitedActionsPerTurn) {
-                    __result = MAX_MOVEMENT_RANGE;
+                    // __result.FiveFootStep.ClearPredictions();
+                    // __result.Move.ClearPredictions();
+                    __result.Standard.ClearPredictions();
+                    __result.Swift.ClearPredictions();
+                    __result.Free.ClearPredictions();
+                    // __result.ApproachPoint = Vector3.zero;
+                    // __result.ApproachRadius = 0f;
+                    __result.NeedLOS = false;
+                    __result.IgnoreBlockerId = 0;
+                    
+                    // Log($"UnlimitedActions_ClearActionState | Unit={unit.CharacterName}");
                 }
             }
         }
